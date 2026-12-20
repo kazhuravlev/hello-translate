@@ -3,7 +3,7 @@
   "name": "Hello Translate",
   "short_name": "HelloTranslate",
   "version": "0.0.0",
-  "description": "Translate selected text with keyboard shortcuts or auto-translate selection using Google Translate, DeepL, or any OpenAI-compatible LLM.",
+  "description": "Translate selected text by shortcut or automatically on selection with Google Translate, DeepL, or any OpenAI-compatible LLM.",
   "minimum_chrome_version": "114",
   "homepage_url": "https://github.com/kazhuravlev/hello-translate",
   "icons": {

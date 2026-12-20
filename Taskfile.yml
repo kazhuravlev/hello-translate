@@ -54,6 +54,7 @@ tasks:
       - node --check popup.js
       - node --check options.js
       - node -e "JSON.parse(require('fs').readFileSync('manifest.json', 'utf8'))"
+      - node -e "const d=require('./manifest.json').description; if (d.length > 132) { console.error('manifest description is ' + d.length + ' chars; Chrome Web Store limit is 132.'); process.exit(1); }"
       - test -f icons/icon-16.png
       - test -f icons/icon-32.png
       - test -f icons/icon-64.png
