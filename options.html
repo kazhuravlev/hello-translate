@@ -75,6 +75,7 @@
             Get your DeepL API key
           </a>
         </p>
+        <div class="provider-test" data-provider="deepl"></div>
       </section>
 
       <section class="panel">
@@ -98,6 +99,74 @@
           This starter uses Cloud Translation Basic v2 from your own Google
           Cloud project.
         </p>
+        <div class="provider-test" data-provider="google"></div>
+      </section>
+
+      <section class="panel">
+        <h2>LLM provider</h2>
+        <label class="checkbox" for="use-llm">
+          <input id="use-llm" name="use-llm" type="checkbox" />
+          <span>Use Provider</span>
+        </label>
+        <label class="field" for="llm-base-url">
+          <span>Base URL (OpenAI-compatible)</span>
+          <input
+            id="llm-base-url"
+            name="llm-base-url"
+            class="wide"
+            type="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://api.openai.com/v1"
+          />
+        </label>
+        <label class="field" for="llm-api-key">
+          <span>API token (optional)</span>
+          <input
+            id="llm-api-key"
+            name="llm-api-key"
+            class="wide"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Sent as Authorization: Bearer …"
+          />
+        </label>
+        <label class="field" for="llm-model">
+          <span>Model</span>
+          <input
+            id="llm-model"
+            name="llm-model"
+            class="wide"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="gpt-4o-mini"
+          />
+        </label>
+        <label class="field" for="llm-system-prompt">
+          <span>System prompt</span>
+          <textarea
+            id="llm-system-prompt"
+            name="llm-system-prompt"
+            rows="5"
+            placeholder="You are a translator. Translate the user's text into {{target_language}}. Reply with the translation only, without explanations."
+          ></textarea>
+        </label>
+        <p class="copy">
+          Works with any endpoint that speaks the OpenAI Chat Completions
+          protocol: OpenAI, LLM gateways, Ollama, LM Studio and others. The
+          request goes to <code>&lt;base URL&gt;/chat/completions</code>.
+        </p>
+        <p class="copy">
+          The selected text is sent as the user message and the system prompt
+          decides what happens to it, so it does not have to be a translation.
+          Leave the prompt empty to use the default translator prompt shown
+          above. <code>{{target_language}}</code> is replaced with the target
+          language chosen on this page; without it the target language is
+          ignored by this provider.
+        </p>
+        <div class="provider-test" data-provider="llm"></div>
       </section>
 
       <section class="panel history-panel">

@@ -9,6 +9,10 @@ const TRANSLATION_CACHE_STORAGE_KEY = "translationCache";
 const PAGE_TRANSLATION_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const GLOBAL_TRANSLATION_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_TRANSLATION_CACHE_ITEMS = 500;
+const LLM_REQUEST_TIMEOUT_MS = 60 * 1000;
+const DEFAULT_LLM_SYSTEM_PROMPT =
+  "You are a translator. Translate the user's text into {{target_language}}. " +
+  "Reply with the translation only, without explanations.";
 const recentAutoSelections = new Map();
 let pendingFieldTranslationPopup = false;
 
@@ -107,6 +111,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "TEST_PROVIDER") {
+    testProvider(message)
+      .then((result) => {
+        sendResponse(result);
+      })
+      .catch((error) => {
+        sendResponse({
+          provider: message.provider,
+          ok: false,
+          error: error.message || "Provider test failed."
+        });
+      });
+
+    return true;
+  }
+
   if (message?.type === "GET_TRANSLATION_HISTORY") {
     chrome.storage.local.get(["translationHistory"], ({ translationHistory = [] }) => {
       sendResponse({
@@ -167,27 +187,17 @@ async function handleTranslateFocusedFieldCommand() {
       throw new Error(field?.message || "Focus an editable text field first.");
     }
 
-    const {
-      targetLanguage: storedTargetLanguage = "EN-US",
-      enabledProviders = ["google"]
-    } = await chrome.storage.sync.get(["targetLanguage", "enabledProviders"]);
-    const { googleApiKey = "", deeplApiKey = "" } = await chrome.storage.local.get([
-      "googleApiKey",
-      "deeplApiKey"
-    ]);
-    const targetLanguage = normalizeTargetLanguage(storedTargetLanguage);
+    const settings = await loadTranslationSettings();
+    const { targetLanguage } = settings;
     const results = await runEnabledProvidersWithCache({
-      enabledProviders,
-      targetLanguage,
+      settings,
       text: field.value,
       pageUrl: field.pageUrl,
       contextText: buildTranslationContext({
         pageTitle: field.pageTitle,
         contextText: field.contextText
       }),
-      sourceLanguageHint: normalizeSourceLanguageHint(field.pageLanguage),
-      googleApiKey,
-      deeplApiKey
+      sourceLanguageHint: normalizeSourceLanguageHint(field.pageLanguage)
     });
     const successfulResult = results.find((result) => result.ok);
 
@@ -295,28 +305,18 @@ async function handleTranslateCommand() {
       };
     }
 
-    const {
-      targetLanguage: storedTargetLanguage = "EN-US",
-      enabledProviders = ["google"]
-    } = await chrome.storage.sync.get(["targetLanguage", "enabledProviders"]);
-    const { googleApiKey = "", deeplApiKey = "" } = await chrome.storage.local.get([
-      "googleApiKey",
-      "deeplApiKey"
-    ]);
-    const targetLanguage = normalizeTargetLanguage(storedTargetLanguage);
+    const settings = await loadTranslationSettings();
+    const { targetLanguage } = settings;
 
     const results = await runEnabledProvidersWithCache({
-      enabledProviders,
-      targetLanguage,
+      settings,
       text: selectedText,
       pageUrl,
       contextText: buildTranslationContext({
         pageTitle,
         contextText
       }),
-      sourceLanguageHint: normalizeSourceLanguageHint(pageLanguage),
-      googleApiKey,
-      deeplApiKey
+      sourceLanguageHint: normalizeSourceLanguageHint(pageLanguage)
     });
 
     await storeTranslationRun({
@@ -481,15 +481,241 @@ async function translateWithDeepl({
   };
 }
 
-async function runEnabledProviders({
-  enabledProviders,
+async function translateWithLlm({
+  llm,
   targetLanguage,
-  text,
-  contextText,
-  sourceLanguageHint,
-  googleApiKey,
-  deeplApiKey
+  targetLanguageLabel,
+  text
 }) {
+  const endpoint = buildLlmEndpoint(llm.baseUrl);
+  const systemPrompt = (llm.systemPrompt || DEFAULT_LLM_SYSTEM_PROMPT)
+    .replaceAll("{{target_language}}", targetLanguageLabel || targetLanguage);
+  const headers = {
+    "Content-Type": "application/json"
+  };
+
+  if (llm.apiKey) {
+    headers.Authorization = `Bearer ${llm.apiKey}`;
+  }
+
+  let response;
+
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: llm.model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: text }
+        ],
+        stream: false
+      }),
+      signal: AbortSignal.timeout(LLM_REQUEST_TIMEOUT_MS)
+    });
+  } catch (error) {
+    throw new Error(await describeLlmNetworkError(endpoint, error));
+  }
+
+  const payload = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const apiError = payload?.error;
+    const message =
+      (typeof apiError === "string" ? apiError : apiError?.message) ||
+      payload?.message ||
+      (response.status === 403
+        ? "LLM server refused the request (HTTP 403). It may be blocking browser extensions; for Ollama set OLLAMA_ORIGINS=chrome-extension://*."
+        : `LLM request failed with HTTP ${response.status}.`);
+    throw new Error(message);
+  }
+
+  const content = payload?.choices?.[0]?.message?.content;
+  const answer = (
+    Array.isArray(content)
+      ? content.map((part) => part?.text || "").join("")
+      : String(content || "")
+  ).trim();
+
+  if (!answer) {
+    throw new Error("LLM returned an empty response.");
+  }
+
+  return answer;
+}
+
+function buildLlmEndpoint(baseUrl) {
+  let url;
+
+  try {
+    url = new URL(baseUrl);
+  } catch (_error) {
+    throw new Error("LLM base URL is not a valid URL.");
+  }
+
+  if (!/^https?:$/.test(url.protocol)) {
+    throw new Error("LLM base URL must start with http:// or https://.");
+  }
+
+  const path = url.pathname.replace(/\/+$/, "");
+
+  url.pathname = path.endsWith("/chat/completions")
+    ? path
+    : `${path}/chat/completions`;
+
+  return url.toString();
+}
+
+async function describeLlmNetworkError(endpoint, error) {
+  if (error?.name === "TimeoutError") {
+    return "LLM request timed out.";
+  }
+
+  const origin = new URL(endpoint).origin;
+  const hasAccess = await chrome.permissions
+    .contains({ origins: [`${origin}/*`] })
+    .catch(() => true);
+
+  return hasAccess
+    ? `Could not reach ${origin}: ${error?.message || "network error"}.`
+    : `Chrome has no access to ${origin}. Open the extension settings and press Test in the LLM provider section to grant it.`;
+}
+
+async function loadTranslationSettings() {
+  const {
+    targetLanguage = defaultSettings.targetLanguage,
+    targetLanguageLabel = "",
+    enabledProviders = defaultSettings.enabledProviders
+  } = await chrome.storage.sync.get([
+    "targetLanguage",
+    "targetLanguageLabel",
+    "enabledProviders"
+  ]);
+  const {
+    googleApiKey = "",
+    deeplApiKey = "",
+    llmBaseUrl = "",
+    llmApiKey = "",
+    llmModel = "",
+    llmSystemPrompt = ""
+  } = await chrome.storage.local.get([
+    "googleApiKey",
+    "deeplApiKey",
+    "llmBaseUrl",
+    "llmApiKey",
+    "llmModel",
+    "llmSystemPrompt"
+  ]);
+
+  return {
+    targetLanguage: normalizeTargetLanguage(targetLanguage),
+    targetLanguageLabel,
+    enabledProviders,
+    googleApiKey,
+    deeplApiKey,
+    llm: {
+      baseUrl: llmBaseUrl,
+      apiKey: llmApiKey,
+      model: llmModel,
+      systemPrompt: llmSystemPrompt
+    }
+  };
+}
+
+async function testProvider({ provider, text }) {
+  return runProvider(provider, {
+    settings: await loadTranslationSettings(),
+    text: String(text || "").trim() || "Hello, world!",
+    contextText: "",
+    sourceLanguageHint: ""
+  });
+}
+
+async function runProvider(
+  provider,
+  { settings, text, contextText, sourceLanguageHint }
+) {
+  const { targetLanguage } = settings;
+
+  try {
+    if (provider === "google") {
+      if (!settings.googleApiKey) {
+        throw new Error("Google API key is missing.");
+      }
+
+      const translated = await translateWithGoogle({
+        apiKey: settings.googleApiKey,
+        targetLanguage,
+        text
+      });
+
+      return {
+        provider,
+        ok: true,
+        translatedText: translated.translatedText,
+        detectedSourceLanguage: translated.detectedSourceLanguage,
+        targetLanguage
+      };
+    }
+
+    if (provider === "deepl") {
+      if (!settings.deeplApiKey) {
+        throw new Error("DeepL API key is missing.");
+      }
+
+      const translated = await translateWithDeepl({
+        apiKey: settings.deeplApiKey,
+        targetLanguage,
+        text,
+        contextText,
+        sourceLanguageHint
+      });
+
+      return {
+        provider,
+        ok: true,
+        translatedText: translated.translatedText,
+        detectedSourceLanguage: translated.detectedSourceLanguage,
+        targetLanguage
+      };
+    }
+
+    if (provider === "llm") {
+      if (!settings.llm.baseUrl) {
+        throw new Error("LLM base URL is missing.");
+      }
+
+      if (!settings.llm.model) {
+        throw new Error("LLM model name is missing.");
+      }
+
+      return {
+        provider,
+        ok: true,
+        translatedText: await translateWithLlm({
+          llm: settings.llm,
+          targetLanguage,
+          targetLanguageLabel: settings.targetLanguageLabel,
+          text
+        }),
+        model: settings.llm.model
+      };
+    }
+
+    throw new Error("Unsupported provider.");
+  } catch (error) {
+    return {
+      provider,
+      ok: false,
+      error: error.message || "Translation failed."
+    };
+  }
+}
+
+async function runEnabledProviders(options) {
+  const { enabledProviders } = options.settings;
+
   if (!enabledProviders.length) {
     return [
       {
@@ -500,74 +726,32 @@ async function runEnabledProviders({
     ];
   }
 
-  const tasks = enabledProviders.map(async (provider) => {
-    try {
-      if (provider === "google") {
-        if (!googleApiKey) {
-          throw new Error("Google API key is missing.");
-        }
+  return Promise.all(
+    enabledProviders.map((provider) => runProvider(provider, options))
+  );
+}
 
-        const translated = await translateWithGoogle({
-          apiKey: googleApiKey,
-          targetLanguage,
-          text
-        });
-
-        return {
-          provider,
-          ok: true,
-          translatedText: translated.translatedText,
-          detectedSourceLanguage: translated.detectedSourceLanguage,
-          targetLanguage
-        };
-      }
-
-      if (provider === "deepl") {
-        if (!deeplApiKey) {
-          throw new Error("DeepL API key is missing.");
-        }
-
-        const translated = await translateWithDeepl({
-          apiKey: deeplApiKey,
-          targetLanguage,
-          text,
-          contextText,
-          sourceLanguageHint
-        });
-
-        return {
-          provider,
-          ok: true,
-          translatedText: translated.translatedText,
-          detectedSourceLanguage: translated.detectedSourceLanguage,
-          targetLanguage
-        };
-      }
-
-      throw new Error("Unsupported provider.");
-    } catch (error) {
-      return {
-        provider,
-        ok: false,
-        error: error.message || "Translation failed."
-      };
-    }
-  });
-
-  return Promise.all(tasks);
+// Cached results are only valid for the provider setup that produced them.
+function buildProviderConfigKey({ enabledProviders, llm }) {
+  return JSON.stringify([
+    enabledProviders,
+    enabledProviders.includes("llm")
+      ? [llm.baseUrl, llm.model, llm.systemPrompt]
+      : null
+  ]);
 }
 
 async function runEnabledProvidersWithCache(options) {
-  const sourceLanguage = normalizeCacheLanguage(
-    options.sourceLanguageHint || "AUTO"
-  );
-  const targetLanguage = normalizeCacheLanguage(options.targetLanguage);
-  const cachedResults = await getCachedTranslation({
+  const cacheLookup = {
     pageUrl: options.pageUrl,
-    sourceLanguage,
-    targetLanguage,
+    configKey: buildProviderConfigKey(options.settings),
+    sourceLanguage: normalizeCacheLanguage(
+      options.sourceLanguageHint || "AUTO"
+    ),
+    targetLanguage: normalizeCacheLanguage(options.settings.targetLanguage),
     sourceText: options.text
-  });
+  };
+  const cachedResults = await getCachedTranslation(cacheLookup);
 
   if (cachedResults) {
     return cachedResults.map((result) => ({
@@ -580,10 +764,7 @@ async function runEnabledProvidersWithCache(options) {
 
   if (results.length && results.every((result) => result.ok)) {
     await storeCachedTranslation({
-      pageUrl: options.pageUrl,
-      sourceLanguage,
-      targetLanguage,
-      sourceText: options.text,
+      ...cacheLookup,
       results
     });
   }
@@ -593,6 +774,7 @@ async function runEnabledProvidersWithCache(options) {
 
 async function getCachedTranslation({
   pageUrl,
+  configKey,
   sourceLanguage,
   targetLanguage,
   sourceText
@@ -601,11 +783,13 @@ async function getCachedTranslation({
   const cache = await readTranslationCache();
   const pageKey = buildTranslationCacheKey({
     pageUrl,
+    configKey,
     sourceLanguage,
     targetLanguage,
     sourceText
   });
   const globalKey = buildTranslationCacheKey({
+    configKey,
     sourceLanguage,
     targetLanguage,
     sourceText
@@ -623,6 +807,7 @@ async function getCachedTranslation({
 
 async function storeCachedTranslation({
   pageUrl,
+  configKey,
   sourceLanguage,
   targetLanguage,
   sourceText,
@@ -636,11 +821,13 @@ async function storeCachedTranslation({
   const nextCache = Object.fromEntries(liveEntries);
   const pageKey = buildTranslationCacheKey({
     pageUrl,
+    configKey,
     sourceLanguage,
     targetLanguage,
     sourceText
   });
   const globalKey = buildTranslationCacheKey({
+    configKey,
     sourceLanguage,
     targetLanguage,
     sourceText
@@ -679,14 +866,15 @@ async function readTranslationCache() {
 
 function buildTranslationCacheKey({
   pageUrl,
+  configKey,
   sourceLanguage,
   targetLanguage,
   sourceText
 }) {
   return JSON.stringify(
     typeof pageUrl === "string"
-      ? [pageUrl, sourceLanguage, targetLanguage, sourceText]
-      : [sourceLanguage, targetLanguage, sourceText]
+      ? [pageUrl, configKey, sourceLanguage, targetLanguage, sourceText]
+      : [configKey, sourceLanguage, targetLanguage, sourceText]
   );
 }
 

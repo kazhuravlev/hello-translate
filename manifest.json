@@ -3,7 +3,7 @@
   "name": "Hello Translate",
   "short_name": "HelloTranslate",
   "version": "0.0.0",
-  "description": "Translate selected text with keyboard shortcuts or auto-translate selection using Google Translate and DeepL.",
+  "description": "Translate selected text with keyboard shortcuts or auto-translate selection using Google Translate, DeepL, or any OpenAI-compatible LLM.",
   "minimum_chrome_version": "114",
   "homepage_url": "https://github.com/kazhuravlev/hello-translate",
   "icons": {
@@ -30,6 +30,7 @@
     "https://api-free.deepl.com/*",
     "https://api.deepl.com/*"
   ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],

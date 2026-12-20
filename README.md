@@ -24,7 +24,7 @@ It now includes a settings page for a translation hotkey and target language.
 - Suggested macOS hotkey: `Command+Shift+9`
 - Translate focused text field on macOS: `Command+Shift+8`
 - Target languages: English (`en`) and Russian (`ru`)
-- Translation providers: Google Cloud Translation Basic v2 and DeepL v2
+- Translation providers: Google Cloud Translation Basic v2, DeepL v2, and any OpenAI-compatible LLM endpoint
 - Shortcut customization page in Chrome: `chrome://extensions/shortcuts`
 
 ## Translation flow
@@ -51,6 +51,18 @@ If you reloaded the unpacked extension and test on a tab that was already open, 
 
 The target language is stored in `chrome.storage.sync`. The API key is stored in `chrome.storage.local`.
 Translation history is stored in `chrome.storage.local` and can be reviewed or cleared from the settings page.
+
+### LLM provider
+
+The LLM provider calls any endpoint that speaks the OpenAI Chat Completions protocol (OpenAI, LLM gateways, Ollama, LM Studio, ...).
+
+1. Enter the base URL (for example `https://api.openai.com/v1`), an optional API token, and the model name. The request goes to `<base URL>/chat/completions`.
+2. Optionally write your own system prompt. The selected text is sent as the user message, so the prompt decides what happens to it; it does not have to be a translation. `{{target_language}}` is replaced with the target language from the settings; a prompt without it ignores the target language.
+3. Press **Test**. Chrome asks for access to the LLM host the first time.
+
+Every provider section has a **Test** button that runs the provider on a test phrase without touching the cache or history.
+
+Some local servers reject requests from browser extensions by default. For Ollama, start it with `OLLAMA_ORIGINS=chrome-extension://*`.
 
 DeepL note: this implementation uses direct client-side API calls because you requested that behavior. DeepL's own docs recommend not exposing API keys in client-side code.
 

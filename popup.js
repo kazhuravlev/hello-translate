@@ -9,6 +9,7 @@ const results = document.getElementById("results");
 const providerLabels = {
   google: "Google",
   deepl: "DeepL",
+  llm: "LLM",
   extension: "Extension"
 };
 
@@ -94,9 +95,11 @@ function renderLastTranslation(lastTranslationRun) {
     title.textContent = providerLabels[result.provider] || result.provider;
     badge.textContent = "Cached";
     text.textContent = result.ok ? result.translatedText : result.error;
-    meta.textContent = result.ok
-      ? `From ${result.detectedSourceLanguage || "auto"} to ${result.targetLanguage}`
-      : "Provider request failed.";
+    meta.textContent = !result.ok
+      ? "Provider request failed."
+      : result.model
+      ? `Model ${result.model}`
+      : `From ${result.detectedSourceLanguage || "auto"} to ${result.targetLanguage}`;
 
     if (result.cached) {
       title.append(" ", badge);

@@ -6,6 +6,11 @@ const useGoogleInput = document.getElementById("use-google");
 const googleApiKeyInput = document.getElementById("google-api-key");
 const useDeeplInput = document.getElementById("use-deepl");
 const deeplApiKeyInput = document.getElementById("deepl-api-key");
+const useLlmInput = document.getElementById("use-llm");
+const llmBaseUrlInput = document.getElementById("llm-base-url");
+const llmApiKeyInput = document.getElementById("llm-api-key");
+const llmModelInput = document.getElementById("llm-model");
+const llmSystemPromptInput = document.getElementById("llm-system-prompt");
 const clearHistoryButton = document.getElementById("clear-history");
 const historyList = document.getElementById("history-list");
 const status = document.getElementById("status");
@@ -48,6 +53,7 @@ const fallbackTargetLanguages = [
 const providerLabels = {
   google: "Google",
   deepl: "DeepL",
+  llm: "LLM",
   extension: "Extension"
 };
 
@@ -63,9 +69,21 @@ async function loadSettings() {
     "autoTranslateSelection",
     "targetLanguageLabel"
   ]);
-  const { googleApiKey = "", deeplApiKey = "" } = await chrome.storage.local.get(
-    ["googleApiKey", "deeplApiKey"]
-  );
+  const {
+    googleApiKey = "",
+    deeplApiKey = "",
+    llmBaseUrl = "",
+    llmApiKey = "",
+    llmModel = "",
+    llmSystemPrompt = ""
+  } = await chrome.storage.local.get([
+    "googleApiKey",
+    "deeplApiKey",
+    "llmBaseUrl",
+    "llmApiKey",
+    "llmModel",
+    "llmSystemPrompt"
+  ]);
   const targetLanguage = normalizeTargetLanguage(storedTargetLanguage);
 
   await loadTargetLanguageOptions({
@@ -78,6 +96,11 @@ async function loadSettings() {
   googleApiKeyInput.value = googleApiKey;
   useDeeplInput.checked = enabledProviders.includes("deepl");
   deeplApiKeyInput.value = deeplApiKey;
+  useLlmInput.checked = enabledProviders.includes("llm");
+  llmBaseUrlInput.value = llmBaseUrl;
+  llmApiKeyInput.value = llmApiKey;
+  llmModelInput.value = llmModel;
+  llmSystemPromptInput.value = llmSystemPrompt;
 
   await loadHistory();
 }
@@ -129,6 +152,138 @@ deeplApiKeyInput.addEventListener("change", async () => {
   });
 });
 
+useLlmInput.addEventListener("change", async () => {
+  const accessNote = useLlmInput.checked ? await describeLlmHostAccess() : "";
+
+  await persistSettings({
+    statusMessage: useLlmInput.checked
+      ? `LLM provider enabled.${accessNote}`
+      : "LLM provider disabled."
+  });
+});
+
+llmBaseUrlInput.addEventListener("change", async () => {
+  const accessNote = await describeLlmHostAccess();
+
+  await persistSettings({
+    statusMessage: `LLM base URL saved.${accessNote}`
+  });
+});
+
+for (const [input, label] of [
+  [llmApiKeyInput, "LLM API token"],
+  [llmModelInput, "LLM model"],
+  [llmSystemPromptInput, "LLM system prompt"]
+]) {
+  input.addEventListener("change", async () => {
+    await persistSettings({
+      statusMessage: `${label} saved.`
+    });
+  });
+}
+
+// Chrome only lets the extension call an arbitrary LLM host after the user
+// grants access to that origin, and the prompt needs a user gesture.
+async function ensureLlmHostAccess() {
+  const baseUrl = llmBaseUrlInput.value.trim();
+
+  if (!baseUrl) {
+    return true;
+  }
+
+  let origin;
+
+  try {
+    origin = new URL(baseUrl).origin;
+  } catch (_error) {
+    return true;
+  }
+
+  const permission = { origins: [`${origin}/*`] };
+
+  if (await chrome.permissions.contains(permission)) {
+    return true;
+  }
+
+  return chrome.permissions.request(permission);
+}
+
+async function describeLlmHostAccess() {
+  const granted = await ensureLlmHostAccess().catch(() => false);
+
+  return granted ? "" : " Press Test to grant Chrome access to this host.";
+}
+
+for (const container of document.querySelectorAll(".provider-test")) {
+  setupProviderTest(container);
+}
+
+function setupProviderTest(container) {
+  const provider = container.dataset.provider;
+  const row = document.createElement("div");
+  const input = document.createElement("input");
+  const button = document.createElement("button");
+  const result = document.createElement("p");
+
+  row.className = "provider-test-row";
+  input.type = "text";
+  input.value = "Hello, world!";
+  input.setAttribute("aria-label", "Test phrase");
+  button.type = "button";
+  button.className = "ghost-button";
+  button.textContent = "Test";
+  result.className = "provider-test-result";
+  result.hidden = true;
+
+  const showResult = (text, isError) => {
+    result.textContent = text;
+    result.classList.toggle("is-error", isError);
+    result.hidden = false;
+  };
+
+  const runTest = async () => {
+    button.disabled = true;
+
+    try {
+      // Must come first: the permission prompt needs the click gesture.
+      if (provider === "llm" && !(await ensureLlmHostAccess())) {
+        showResult("Chrome was not given access to the LLM host.", true);
+        return;
+      }
+
+      await persistSettings({ statusMessage: "" });
+      showResult("Testing…", false);
+
+      const response = await chrome.runtime.sendMessage({
+        type: "TEST_PROVIDER",
+        provider,
+        text: input.value
+      });
+
+      showResult(
+        response?.ok
+          ? response.translatedText
+          : response?.error || "Provider test failed.",
+        !response?.ok
+      );
+    } catch (error) {
+      showResult(error.message || "Provider test failed.", true);
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  button.addEventListener("click", runTest);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      runTest();
+    }
+  });
+
+  row.append(input, button);
+  container.append(row, result);
+}
+
 async function persistSettings({ statusMessage = "Settings saved." } = {}) {
   const enabledProviders = [];
   const targetLanguage = normalizeTargetLanguage(
@@ -145,6 +300,10 @@ async function persistSettings({ statusMessage = "Settings saved." } = {}) {
     enabledProviders.push("deepl");
   }
 
+  if (useLlmInput.checked) {
+    enabledProviders.push("llm");
+  }
+
   await chrome.storage.sync.set({
     targetLanguage,
     targetLanguageLabel,
@@ -153,7 +312,11 @@ async function persistSettings({ statusMessage = "Settings saved." } = {}) {
   });
   await chrome.storage.local.set({
     googleApiKey: googleApiKeyInput.value.trim(),
-    deeplApiKey: deeplApiKeyInput.value.trim()
+    deeplApiKey: deeplApiKeyInput.value.trim(),
+    llmBaseUrl: llmBaseUrlInput.value.trim(),
+    llmApiKey: llmApiKeyInput.value.trim(),
+    llmModel: llmModelInput.value.trim(),
+    llmSystemPrompt: llmSystemPromptInput.value.trim()
   });
 
   const { autoTranslateSelection = false } = await chrome.storage.sync.get([

@@ -14,7 +14,8 @@ Hello Translate may process the following information when you use it:
 
 - Selected text from the current page
 - The target language you choose
-- Provider settings, such as whether Google and/or DeepL are enabled
+- Provider settings, such as whether Google, DeepL, and/or the LLM provider are enabled
+- LLM provider settings that you enter: endpoint URL, model name, and system prompt
 - Translation provider API keys that you enter
 - Translation history saved by the extension
 - The page title and page URL associated with a saved translation
@@ -39,6 +40,8 @@ directly from your browser to that provider's API:
 
 - Google Cloud Translation Basic v2
 - DeepL API v2
+- The OpenAI-compatible LLM endpoint whose URL you entered, together with your
+  system prompt
 
 The extension only sends selected text to providers needed to complete your
 requested translation.
@@ -59,6 +62,7 @@ Stored in `chrome.storage.local`:
 
 - Google API key
 - DeepL API key
+- LLM endpoint URL, API token, model name, and system prompt
 - Last translation run
 - Translation history
 
